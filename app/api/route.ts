@@ -1,17 +1,13 @@
-import { seed } from "../../demo";
-import { account, handleHelp } from "../../local-auth";
+import { seed, demoId } from "../../demo";
 import { NextRequest } from "next/server";
-import postgres from "postgres";
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
-import { run, Query } from "../../engine";
-const demo =
-  process.env.NODE_ENV === "development" &&
-  process.env.NEXT_PUBLIC_DEMO === "1";
-const sql = postgres(
-  process.env.DATABASE_URL || "postgres://localhost/missing",
-  { prepare: false },
-);
+import { run } from "../../engine";
+
+// Personal demo branch: no external database, credentials, or real users.
+export const runtime = "nodejs";
+export const maxDuration = 60;
+const actors = new Set([1, 2, 3].map(demoId));
 async function local() {
   const db = new PGlite();
   await db.exec(readFileSync("schema.sql", "utf8"));
@@ -19,63 +15,29 @@ async function local() {
   await seed(db);
   return db;
 }
-const g = globalThis as typeof globalThis & { db?: ReturnType<typeof local> };
+const g = globalThis as typeof globalThis & { demoDb?: ReturnType<typeof local> };
+const noStore = { "Cache-Control": "no-store" };
 export async function POST(req: NextRequest) {
   try {
-    if (!req.headers.get("content-type")?.startsWith("application/json"))
-      return new Response(null, { status: 415 });
-    const b = await req.json();
-    const token = req.headers.get("Authorization")?.slice(7);
-    if (req.headers.get("sec-fetch-site") === "cross-site")
-      return new Response(null, { status: 403 });
-    if (demo && !token) return new Response(null, { status: 401 });
-    if (demo) {
-      const db = await (g.db ??= local());
-      return Response.json(
-        (await db.transaction((t) =>
-          run(async (s, p) => (await t.query(s, p)).rows, token!, b),
-        )) ?? {},
-      );
+    if (process.env.DATABASE_URL) {
+      return Response.json({ error: "This fictional demo cannot have a real database connection." }, { status: 503, headers: noStore });
     }
-    const cookie = "__Host-md";
-    const result: any = await sql.begin(async (tx) => {
-      const q: Query = async (s, p) => Array.from(await tx.unsafe(s, p));
-      const identity = await account(
-        q,
-        b,
-        req.cookies.get(cookie)?.value || "",
-      );
-      if (!("user" in identity) || !identity.user) return identity;
-      if (["issueCode", "declineHelp"].includes(b.action))
-        return handleHelp(q, identity.user, b);
-      return (await run(q, identity.user, b)) ?? {};
-    });
-    const headers = new Headers({ "Cache-Control": "no-store" });
-    if (result.raw || b.action === "logout")
-      headers.set(
-        "Set-Cookie",
-        cookie +
-          "=" +
-          (result.raw || "") +
-          "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" +
-          (result.raw ? 43200 : 0),
-      );
-    return Response.json(result.raw ? { ok: true } : result, {
-      headers,
-      status: result.expired ? 401 : result.error ? 400 : 200,
-    });
-  } catch (e: any) {
-    console.error(e.code || e.message);
-    return Response.json(
-      {
-        error:
-          e.code === "23505"
-            ? "Already recorded. Refresh to check."
-            : e.code
-              ? "Check the supplied details"
-              : "Operation failed. Check deployment and database settings.",
-      },
-      { status: 400 },
+    if (!req.headers.get("content-type")?.startsWith("application/json")) return new Response(null, { status: 415 });
+    if (req.headers.get("sec-fetch-site") === "cross-site") return new Response(null, { status: 403 });
+    const token = req.headers.get("Authorization")?.startsWith("Bearer ") ? req.headers.get("Authorization")!.slice(7) : "";
+    if (!actors.has(token)) return new Response(null, { status: 401, headers: noStore });
+    const b = await req.json();
+    if (!b || typeof b !== "object" || Array.isArray(b)) return new Response(null, { status: 400, headers: noStore });
+    const db = await (g.demoDb ??= local().catch((error) => {
+      g.demoDb = undefined;
+      throw error;
+    }));
+    const result = await db.transaction((t) =>
+      run(async (s, p) => (await t.query(s, p)).rows, token, b),
     );
+    return Response.json(result ?? {}, { headers: noStore });
+  } catch (e: any) {
+    console.error(e.code || "Demo request failed");
+    return Response.json({ error: "Demo operation failed. Try again." }, { status: 400, headers: noStore });
   }
 }

@@ -38,9 +38,8 @@ import {
   Shield,
   Clock3,
 } from "lucide-react";
-const demo =
-  process.env.NODE_ENV === "development" &&
-  process.env.NEXT_PUBLIC_DEMO === "1";
+// Dedicated non-commercial personal demo branch; never use for real customer data.
+const demo = true;
 const names = [
   "Dashboard",
   "Counter POS",
