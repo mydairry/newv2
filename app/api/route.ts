@@ -17,6 +17,34 @@ async function local() {
 }
 const g = globalThis as typeof globalThis & { demoDb?: ReturnType<typeof local> };
 const noStore = { "Cache-Control": "no-store" };
+function demoDatabase() {
+  return (g.demoDb ??= local().catch((error) => {
+    g.demoDb = undefined;
+    throw error;
+  }));
+}
+export async function GET() {
+  if (process.env.DATABASE_URL) {
+    return Response.json({ demo: true, ready: false }, { status: 503, headers: noStore });
+  }
+  try {
+    const db = await demoDatabase();
+    const home: any = await db.transaction((t) =>
+      run(async (s, p) => (await t.query(s, p)).rows, demoId(1), { action: "home" }),
+    );
+    const data: any = await db.transaction((t) =>
+      run(async (s, p) => (await t.query(s, p)).rows, demoId(1), {
+        action: "read", dairy_id: "20000000-0000-4000-8000-000000000001",
+      }),
+    );
+    if (!home?.memberships?.length || !data?.products?.length || !data?.customers?.length) {
+      throw new Error("Demo data check failed");
+    }
+    return Response.json({ demo: true, ready: true, dashboard: "verified", database: "fictional-in-memory" }, { headers: noStore });
+  } catch {
+    return Response.json({ demo: true, ready: false }, { status: 503, headers: noStore });
+  }
+}
 export async function POST(req: NextRequest) {
   try {
     if (process.env.DATABASE_URL) {
@@ -28,10 +56,7 @@ export async function POST(req: NextRequest) {
     if (!actors.has(token)) return new Response(null, { status: 401, headers: noStore });
     const b = await req.json();
     if (!b || typeof b !== "object" || Array.isArray(b)) return new Response(null, { status: 400, headers: noStore });
-    const db = await (g.demoDb ??= local().catch((error) => {
-      g.demoDb = undefined;
-      throw error;
-    }));
+    const db = await demoDatabase();
     const result = await db.transaction((t) =>
       run(async (s, p) => (await t.query(s, p)).rows, token, b),
     );
